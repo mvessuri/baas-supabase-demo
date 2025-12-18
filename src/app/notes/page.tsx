@@ -6,6 +6,18 @@ import type { RealtimeChannel } from "@supabase/supabase-js";
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../lib/auth-context";
 
+ type TagRow = {
+   id: string;
+   owner_id: string;
+   name: string;
+   created_at: string;
+ };
+
+ type NoteTagRow = {
+   tag_id: string;
+   tags: { id: string; name: string } | { id: string; name: string }[] | null;
+ };
+
 type NoteRow = {
   id: string;
   owner_id: string;
@@ -13,6 +25,7 @@ type NoteRow = {
   body: string;
   created_at: string;
   updated_at: string;
+  note_tags?: NoteTagRow[];
 };
 
 export default function NotesPage() {
@@ -22,6 +35,10 @@ export default function NotesPage() {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [creating, setCreating] = useState(false);
+
+  const [tagName, setTagName] = useState("");
+  const [tags, setTags] = useState<TagRow[]>([]);
+  const [tagSubmitting, setTagSubmitting] = useState(false);
 
   const [notes, setNotes] = useState<NoteRow[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -38,20 +55,36 @@ export default function NotesPage() {
     if (!loading && !user) router.replace("/login");
   }, [loading, user, router]);
 
+  async function loadTags() {
+    const { data, error } = await supabase
+      .from("tags")
+      .select("id, owner_id, name, created_at")
+      .order("name", { ascending: true });
+
+    if (error) throw error;
+    setTags((data ?? []) as TagRow[]);
+  }
+
   async function loadNotes() {
     const { data, error } = await supabase
       .from("notes")
-      .select("id, owner_id, title, body, created_at, updated_at")
+      .select("id, owner_id, title, body, created_at, updated_at, note_tags(tag_id, tags(id, name))")
       .order("updated_at", { ascending: false });
 
     if (error) throw error;
-    setNotes((data ?? []) as NoteRow[]);
+    const nextNotes = (data ?? []) as NoteRow[];
+    setNotes(nextNotes);
+    if (selectedId && !nextNotes.some((n) => n.id === selectedId)) setSelectedId(null);
+  }
+
+  async function loadAll() {
+    await Promise.all([loadNotes(), loadTags()]);
   }
 
   useEffect(() => {
     if (!user) return;
 
-    void loadNotes();
+    void loadAll();
 
     if (!live) {
       channelRef.current?.unsubscribe();
@@ -67,7 +100,21 @@ export default function NotesPage() {
         "postgres_changes",
         { event: "*", schema: "public", table: "notes" },
         () => {
-          void loadNotes();
+          void loadAll();
+        },
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "tags" },
+        () => {
+          void loadAll();
+        },
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "note_tags" },
+        () => {
+          void loadAll();
         },
       )
       .subscribe();
@@ -99,6 +146,43 @@ export default function NotesPage() {
     } finally {
       setCreating(false);
     }
+  }
+
+  async function createTag(e: React.FormEvent) {
+    e.preventDefault();
+    if (!user) return;
+
+    const name = tagName.trim();
+    if (!name) return;
+
+    setTagSubmitting(true);
+    try {
+      const { error } = await supabase.from("tags").insert({ owner_id: user.id, name });
+      if (error) throw error;
+
+      setTagName("");
+      await loadTags();
+    } finally {
+      setTagSubmitting(false);
+    }
+  }
+
+  async function toggleTagForSelected(tagId: string, nextChecked: boolean) {
+    if (!selected) return;
+
+    if (nextChecked) {
+      const { error } = await supabase.from("note_tags").insert({ note_id: selected.id, tag_id: tagId });
+      if (error) throw error;
+    } else {
+      const { error } = await supabase
+        .from("note_tags")
+        .delete()
+        .eq("note_id", selected.id)
+        .eq("tag_id", tagId);
+      if (error) throw error;
+    }
+
+    await loadNotes();
   }
 
   async function updateSelected(patch: Partial<Pick<NoteRow, "title" | "body">>) {
@@ -149,7 +233,7 @@ export default function NotesPage() {
               Live updates
             </label>
             {!live ? (
-              <button className="rounded-md border px-3 py-2 text-sm" onClick={() => void loadNotes()}>
+              <button className="rounded-md border px-3 py-2 text-sm" onClick={() => void loadAll()}>
                 Refresh
               </button>
             ) : null}
@@ -236,6 +320,47 @@ export default function NotesPage() {
                   }}
                   onBlur={() => void updateSelected({ body: selected.body })}
                 />
+
+                <div className="rounded-md border p-3">
+                  <div className="text-sm font-semibold">Tags</div>
+
+                  <form className="mt-2 flex gap-2" onSubmit={createTag}>
+                    <input
+                      className="w-full rounded-md border px-3 py-2 text-sm"
+                      placeholder="New tag"
+                      value={tagName}
+                      onChange={(e) => setTagName(e.target.value)}
+                    />
+                    <button
+                      type="submit"
+                      disabled={tagSubmitting}
+                      className="rounded-md bg-zinc-900 px-3 py-2 text-sm text-white disabled:opacity-60"
+                    >
+                      Add
+                    </button>
+                  </form>
+
+                  <div className="mt-3 grid gap-2">
+                    {tags.length === 0 ? (
+                      <div className="text-sm text-zinc-600">No tags yet.</div>
+                    ) : (
+                      tags.map((t) => {
+                        const checked =
+                          (selected.note_tags ?? []).some((nt) => nt.tag_id === t.id) ?? false;
+                        return (
+                          <label key={t.id} className="flex items-center gap-2 text-sm text-zinc-700">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => void toggleTagForSelected(t.id, e.target.checked)}
+                            />
+                            {t.name}
+                          </label>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
                 <button
                   className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
                   onClick={() => void deleteSelected()}

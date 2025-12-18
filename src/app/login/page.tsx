@@ -14,6 +14,8 @@ export default function LoginPage() {
   const [mode, setMode] = useState<"signin" | "signup">("signin");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
+  const [sendingReset, setSendingReset] = useState(false);
 
   const title = useMemo(
     () => (mode === "signin" ? "Sign in" : "Create account"),
@@ -28,6 +30,7 @@ export default function LoginPage() {
     e.preventDefault();
     setSubmitting(true);
     setError(null);
+    setInfo(null);
 
     try {
       if (mode === "signin") {
@@ -48,6 +51,29 @@ export default function LoginPage() {
       setError(err instanceof Error ? err.message : "Authentication failed");
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function onForgotPassword() {
+    setError(null);
+    setInfo(null);
+
+    if (!email.trim()) {
+      setError("Enter your email first, then click ‘Forgot password?’");
+      return;
+    }
+
+    setSendingReset(true);
+    try {
+      const { error: resetError } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+        redirectTo: `${window.location.origin}/reset-password`,
+      });
+      if (resetError) throw resetError;
+      setInfo("Password reset email sent. Check your inbox.");
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Could not send reset email");
+    } finally {
+      setSendingReset(false);
     }
   }
 
@@ -85,6 +111,7 @@ export default function LoginPage() {
           </div>
 
           {error ? <p className="text-sm text-red-600">{error}</p> : null}
+          {info ? <p className="text-sm text-green-700">{info}</p> : null}
 
           <button
             type="submit"
@@ -93,6 +120,17 @@ export default function LoginPage() {
           >
             {submitting ? "Working..." : title}
           </button>
+
+          {mode === "signin" ? (
+            <button
+              type="button"
+              className="w-full text-sm text-zinc-700 underline disabled:opacity-60"
+              disabled={sendingReset}
+              onClick={() => void onForgotPassword()}
+            >
+              {sendingReset ? "Sending reset email..." : "Forgot password?"}
+            </button>
+          ) : null}
 
           <div className="text-sm text-zinc-600">
             {mode === "signin" ? (
